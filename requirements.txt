@@ -1,8 +1,8 @@
---extra-index-url https://download.pytorch.org/whl/cu129
+--extra-index-url https://download.pytorch.org/whl/cu126
 
 tokenizers==0.22.2
 pyarrow
 requests
 
 numpy
-torch==2.8.0+cu129
+torch==2.8.0+cu126
