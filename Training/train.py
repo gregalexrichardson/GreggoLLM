@@ -157,14 +157,15 @@ def positive_int(value):
 
 
 def main():
+    defaults = ModelConfig()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("1K", "1M", "10M", "100M", "1B"))
     parser.add_argument("--max-steps", type=positive_int, required=True, help="total steps, including resumed steps")
     parser.add_argument("--batch-size", type=positive_int, default=10)
-    parser.add_argument("--context-length", type=positive_int, default=512)
-    parser.add_argument("--d-model", type=positive_int, default=768)
-    parser.add_argument("--n-layers", type=positive_int, default=12)
-    parser.add_argument("--n-heads", type=positive_int, default=12)
+    parser.add_argument("--context-length", type=positive_int, default=defaults.context_length)
+    parser.add_argument("--d-model", type=positive_int, default=defaults.d_model)
+    parser.add_argument("--n-layers", type=positive_int, default=defaults.n_layers)
+    parser.add_argument("--n-heads", type=positive_int, default=defaults.n_heads)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--eval-interval", type=positive_int, default=100)
     parser.add_argument("--eval-batches", type=positive_int, default=10)
