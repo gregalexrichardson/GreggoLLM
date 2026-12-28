@@ -1,0 +1,30 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Downloaded tokenizer samples and training datasets
+/Tokenizer/Data/
+/Data/downloads/
+/Data/prepared/
+/Data/split/
+
+# Training outputs and large model files
+/checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+
+# Local settings, credentials, and editor files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store

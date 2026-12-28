@@ -1,0 +1,6 @@
+tokenizers==0.22.2
+pyarrow
+requests
+
+numpy
+torch>=2.0
