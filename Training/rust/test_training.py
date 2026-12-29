@@ -26,10 +26,11 @@ def test_training():
         first = run(RUST, path, 1, "--mode", "parallel")
         expected = run(PYTHON, ref, 1)
         assert first["data_rng_state"] == expected["data_rng_state"]
-        for index, state in first["optimizer"]["state"].items():
-            target = expected["optimizer"]["state"][index]
-            # Compare first moments to check both weighted gradients and clipping.
-            torch.testing.assert_close(state["exp_avg"], target["exp_avg"], atol=2e-5, rtol=.03)
+        # Both first moments reflect weighted, globally clipped gradients.
+        for name, key in [("adamw", "exp_avg"), ("muon", "momentum_buffer")]:
+            for index, state in first["optimizer"][name]["state"].items():
+                target = expected["optimizer"][name]["state"][index]
+                torch.testing.assert_close(state[key], target[key], atol=2e-5, rtol=.03)
         resumed = run(RUST, path, 2, "--resume", "--mode", "parallel")
         full = run(RUST, Path(directory) / "full.pt", 2, "--mode", "parallel")
         for key, value in resumed["model"].items():

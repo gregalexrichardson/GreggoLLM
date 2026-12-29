@@ -17,6 +17,7 @@ import torch
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
+from Training.optimizers import Optimizers
 from Model.model import LanguageModel, ModelConfig
 
 
@@ -102,7 +103,7 @@ def train(args):
     rng = np.random.default_rng(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = LanguageModel(config).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=0.1)
+    optimizer = Optimizers(model, args.learning_rate, args.muon_learning_rate)
     start_step = 0
     if args.resume:
         if not checkpoint_path.exists():
@@ -122,6 +123,7 @@ def train(args):
         torch.set_rng_state(checkpoint["torch_rng_state"])
         if device.type == "cuda" and checkpoint["cuda_rng_state"] is not None:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng_state"])
+        del checkpoint
         if args.max_steps <= start_step:
             raise ValueError(f"--max-steps must be greater than checkpoint step {start_step}")
 
@@ -129,7 +131,7 @@ def train(args):
     model.train()
     for step in range(start_step + 1, args.max_steps + 1):
         x, targets = get_batch(streams["train"], args.batch_size, config.context_length, rng)
-        optimizer.zero_grad(set_to_none=True)
+        model.zero_grad(set_to_none=True)
         _, loss = model(x.to(device), targets.to(device))
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -167,6 +169,8 @@ def main():
     parser.add_argument("--n-layers", type=positive_int, default=defaults.n_layers)
     parser.add_argument("--n-heads", type=positive_int, default=defaults.n_heads)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--muon-learning-rate", type=float,
+                        help="Muon base rate (default: saved Muon rate or --learning-rate)")
     parser.add_argument("--eval-interval", type=positive_int, default=100)
     parser.add_argument("--eval-batches", type=positive_int, default=10)
     parser.add_argument("--seed", type=int, default=42)
@@ -175,6 +179,8 @@ def main():
     args = parser.parse_args()
     if not 0 < args.learning_rate < float("inf"):
         parser.error("--learning-rate must be positive and finite")
+    if args.muon_learning_rate is not None and not 0 < args.muon_learning_rate < float("inf"):
+        parser.error("--muon-learning-rate must be positive and finite")
     if args.seed < 0:
         parser.error("--seed must be non-negative")
     train(args)

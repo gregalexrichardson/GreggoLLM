@@ -28,6 +28,9 @@ struct Args {
     n_heads: u32,
     #[arg(long, default_value_t = 0.0003)]
     learning_rate: f64,
+    /// Muon base rate (defaults to the saved Muon rate or --learning-rate).
+    #[arg(long)]
+    muon_learning_rate: Option<f64>,
     #[arg(long, default_value_t = 100)]
     eval_interval: u64,
     #[arg(long, default_value_t = 10)]
@@ -57,18 +60,12 @@ struct Args {
 
 extern "C" {
     fn norm_cuda(a: usize, b: usize, n: i32, partials: usize, stream: usize) -> i32;
-    fn adam_cuda(
+    fn gradients_cuda(
         a: usize,
         b: usize,
         n: i32,
-        w: usize,
-        m: usize,
-        v: usize,
-        model: usize,
+        gradients: usize,
         factor: f32,
-        lr: f32,
-        c1: f32,
-        c2: f32,
         stream: usize,
     ) -> i32;
 }
@@ -100,6 +97,7 @@ fn train(py: Python, args: Args) -> PyResult<()> {
         n_heads,
         n_layers,
         learning_rate,
+        muon_learning_rate,
         seed,
         eval_batches,
         checkpoint,
@@ -138,10 +136,7 @@ fn train(py: Python, args: Args) -> PyResult<()> {
     } else {
         0
     };
-    let model = ptr(primary.getattr("weights")?)?;
-    let w = ptr(backend.getattr("w")?)?;
-    let m = ptr(backend.getattr("m")?)?;
-    let v = ptr(backend.getattr("v")?)?;
+    let gradients = ptr(backend.getattr("gradients")?)?;
     let partials = backend.getattr("partials")?;
     let sums = ptr(partials.clone())?;
     let stream = backend.getattr("stream")?.extract::<usize>()?;
@@ -193,23 +188,10 @@ fn train(py: Python, args: Args) -> PyResult<()> {
                 continue;
             }
             let factor = (1. / (scale * (norm + 1e-6).max(1.))) as f32;
-            let correction = |beta: f64| (1. / (1. - beta.powf(step as f64))) as f32;
             unsafe {
-                check(adam_cuda(
-                    a,
-                    b,
-                    n,
-                    w,
-                    m,
-                    v,
-                    model,
-                    factor,
-                    args.learning_rate as f32,
-                    correction(0.9),
-                    correction(0.999),
-                    stream,
-                ))?;
+                check(gradients_cuda(a, b, n, gradients, factor, stream))?;
             }
+            backend.call_method0("update")?;
             backend.call_method0("broadcast")?;
             break;
         }
@@ -245,6 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || args.eval_batches == 0
         || args.eval_interval == 0
         || !(args.learning_rate > 0. && args.learning_rate.is_finite())
+        || args.muon_learning_rate.is_some_and(|lr| !(lr > 0. && lr.is_finite()))
         || (args.mode == Mode::Parallel && args.batch_size < 2)
     {
         return Err("invalid batch, evaluation interval/count or learning rate".into());

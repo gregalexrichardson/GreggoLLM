@@ -18,17 +18,9 @@ __global__ void squared_norm(const half *a, const half *b, int n, float *partial
         partials[blockIdx.x * 8 + threadIdx.x / 32] = sum;
 }
 
-__global__ void adam(const half *a, const half *b, int n, float *w, float *m, float *v,
-                     half *model, float factor, float lr, float correction1, float correction2) {
+__global__ void clipped_gradients(const half *a, const half *b, int n, float *out, float factor) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    float g = gradient(a, b, i) * factor;
-    float first = m[i] = .9f * m[i] + .1f * g;
-    float second = v[i] = .999f * v[i] + .001f * g * g;
-    float value = w[i] * (1.f - lr * .1f)
-        - lr * (first * correction1) / (sqrtf(second * correction2) + 1.e-8f);
-    w[i] = value;
-    model[i] = __float2half(value);
+    if (i < n) out[i] = gradient(a, b, i) * factor;
 }
 
 extern "C" int norm_cuda(const half *a, const half *b, int n, float *partials, cudaStream_t stream) {
@@ -36,8 +28,8 @@ extern "C" int norm_cuda(const half *a, const half *b, int n, float *partials, c
     return cudaGetLastError();
 }
 
-extern "C" int adam_cuda(const half *a, const half *b, int n, float *w, float *m, float *v,
-                         half *model, float factor, float lr, float c1, float c2, cudaStream_t stream) {
-    adam<<<(n + 255) / 256, 256, 0, stream>>>(a, b, n, w, m, v, model, factor, lr, c1, c2);
+extern "C" int gradients_cuda(const half *a, const half *b, int n, float *out, float factor,
+                              cudaStream_t stream) {
+    clipped_gradients<<<(n + 255) / 256, 256, 0, stream>>>(a, b, n, out, factor);
     return cudaGetLastError();
 }

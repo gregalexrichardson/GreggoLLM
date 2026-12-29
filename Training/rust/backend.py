@@ -109,10 +109,6 @@ class Backend:
                               tokenizer_sha256=self.metadata["tokenizer_sha256"],
                               batch_size=args.batch_size, learning_rate=args.learning_rate)
         self.master = train.LanguageModel(self.config)
-        params = list(self.master.parameters())
-        self.w = torch.nn.utils.parameters_to_vector(params).detach().to(device)
-        self.m = torch.zeros_like(self.w)
-        self.v = torch.zeros_like(self.w)
         self.step = 0
         self.scale = 1024.
         if args.resume:
@@ -121,28 +117,42 @@ class Backend:
                 if state[key] != expected:
                     raise ValueError(f"Checkpoint mismatch for {key}")
             self.master.load_state_dict(state["model"])
-            self.w.copy_(torch.nn.utils.parameters_to_vector(params).detach())
-            opt = state["optimizer"]
-            ids = opt["param_groups"][0]["params"]
-            for buf, name in [(self.m, "exp_avg"), (self.v, "exp_avg_sq")]:
-                buf.copy_(torch.cat([opt["state"][i][name].flatten() for i in ids]))
             self.step = state["step"]
             self.scale = state.get("loss_scale", self.scale)
             self.rng.bit_generator.state = state["data_rng_state"]
             torch.set_rng_state(state["torch_rng_state"])
             if state["cuda_rng_state"]:
                 torch.cuda.set_rng_state_all(state["cuda_rng_state"])
-            del state, opt
         self.replicas = [Replica(self.master, d, size, args.batch_size, args.fp32_accumulation)
                          for d, size in zip(devices, self.sizes())]
+        self.master.to(device)
+        self.bind_optimizer()
+        if args.resume:
+            self.optimizer.load_state_dict(state["optimizer"])
         self.peer = torch.empty_like(self.replicas[0].grads) if len(devices) == 2 else None
         self.partials = torch.empty(8192, device=device)
         self.stream = torch.cuda.current_stream().cuda_stream
         # The CUDA kernels require dense FP32 master state and dense FP16 replicas.
-        for t in [self.w, self.m, self.v, self.partials]:
+        for t in [self.w, self.gradients, self.partials]:
             assert t.dtype == torch.float32 and t.is_contiguous()
         for r in self.replicas:
             assert r.weights.dtype == torch.float16 and r.weights.is_contiguous()
+
+    @torch.no_grad()
+    def bind_optimizer(self):
+        # Rust fills the same FP32 gradient buffer on each successful step.
+        params = list(self.master.parameters())
+        self.w = torch.nn.utils.parameters_to_vector(params)
+        self.gradients = torch.empty_like(self.w)
+        torch.nn.utils.vector_to_parameters(self.w, params)
+        for p, grad in zip(params, views(self.gradients, params)):
+            p.grad = grad
+        self.optimizer = train.Optimizers(self.master, self.args.learning_rate,
+                                          self.args.muon_learning_rate)
+
+    def update(self):
+        self.optimizer.step()
+        self.replicas[0].weights.copy_(self.w)
 
     def sizes(self):
         n = self.args.batch_size
@@ -191,12 +201,7 @@ class Backend:
         return total / self.args.eval_batches
 
     def save(self, step, scale):
-        params = list(self.master.parameters())
-        torch.nn.utils.vector_to_parameters(self.w.cpu(), params)
-        optimizer = torch.optim.AdamW(params, lr=self.args.learning_rate, weight_decay=0.1)
-        for p, m, v in zip(params, views(self.m.cpu(), params), views(self.v.cpu(), params)):
-            optimizer.state[p] = dict(step=torch.tensor(float(step)), exp_avg=m, exp_avg_sq=v)
         train.save_checkpoint(self.path, dict(
-            **self.signature, model=self.master.state_dict(), optimizer=optimizer.state_dict(),
+            **self.signature, model=self.master.state_dict(), optimizer=self.optimizer.state_dict(),
             step=step, loss_scale=scale, data_rng_state=self.rng.bit_generator.state,
             torch_rng_state=torch.get_rng_state(), cuda_rng_state=torch.cuda.get_rng_state_all()))

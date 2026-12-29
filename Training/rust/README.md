@@ -29,7 +29,42 @@ Use two single commands for different hyperparameters. GPU indices are local
 to CUDA_VISIBLE_DEVICES. Parallel needs at least two examples and weights the
 two mean losses by local batch size, including for odd batches.
 
-## Benchmark on the prepared 100M stream
+## Continuing an AdamW run with Muon
+
+Both trainers use [the same optimizer implementation](../optimizers.py).
+Muon updates the combined QKV projection, attention output and both feed-forward
+weights in each block. AdamW updates all biases, normalization parameters and
+embeddings, including the tied language model head. Clipping uses one global
+norm before either optimizer steps.
+
+Muon uses FP32 Nesterov momentum (0.95), five Newton-Schulz iterations and
+decoupled weight decay (0.1). Its base rate defaults to `--learning-rate`.
+The matrix update scales that rate by `0.2 * sqrt(max(rows, columns))`
+to approximate AdamW's update RMS. The decay uses the unscaled base rate.
+Use `--muon-learning-rate` to set a separate base rate on a new run or at
+migration. Subsequent resumes restore it automatically.
+
+On `--resume`, a single-group AdamW checkpoint is migrated in memory.
+The retained AdamW parameters keep their moments and step counters. Muon
+starts with zero momentum. The next save writes both optimizer states to the
+selected path. Copy the original first if you want to keep an AdamW baseline.
+Keep the original architecture, phase, batch size and AdamW rate.
+
+For the 1M checkpoint with two 32-wide blocks, continue to 100 total steps
+with either command, choosing a higher target if already at step 100.
+
+```bash
+args=(1M --resume --checkpoint checkpoints/1M/muon.pt --max-steps 100
+      --context-length 16 --d-model 32 --n-layers 2 --n-heads 4 --batch-size 2)
+.venv/bin/python Training/train.py "${args[@]}"
+# Alternatively, on the dual P100 machine
+Training/train-rs "${args[@]}" --mode parallel
+```
+
+Run `.venv/bin/python Training/test_optimizers.py` for CPU checks of migration
+and the flat-buffer update used by the Rust driver.
+
+## Historical AdamW benchmark on the prepared 100M stream
 
 ```bash
 .venv/bin/python Training/rust/baseline.py
@@ -64,16 +99,16 @@ over 50 timed updates (256,000 tokens in 11.119 s), ending at train loss 6.7354.
   scaling, clipping, optimizer scheduling, evaluation cadence and timing.
   The PyO3 bridge in backend.py reuses train.py data validation and sampling,
   atomic saves and the model in Model/model.py. Checkpoints store the FP32
-  master and standard AdamW state for train.py and generate.py.
+  master and both optimizer states. generate.py only needs the model.
 * Each GPU replays a fixed-shape forward/backward CUDA graph. Standard
   Linear layers use Rust cuBLAS HGEMM bindings by default. Half accumulation
   can lose precision on long reductions. Use `--fp32-accumulation` to keep
   half weights and activations while using PyTorch's wider linear reductions
   and disabling reduced precision math attention. Cross-entropy runs in FP32.
 * GPU 0 gathers GPU 1's flat FP16 gradients in parallel mode. update.cu
-  sums in FP32, computes the global norm and applies clipped AdamW with
-  FP32 weights and moments. It writes FP16 weights for the next replay and
-  peer copy. Nonfinite gradients halve the loss scale and retry the batch.
+  sums in FP32, computes the global norm and writes clipped gradients
+  into a flat FP32 buffer. The backend updates the FP32 master through
+  per-parameter views and copies it to FP16 for replay and peer copy. Nonfinite gradients halve the loss scale and retry the batch.
 * Keep the model's (inputs, targets) to (logits, mean loss) interface,
   dense trainable parameters and static capture-safe operations. Changes
   to the block stack then carry over automatically. Dynamic control flow,
