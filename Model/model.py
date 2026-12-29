@@ -121,5 +121,5 @@ class LanguageModel(nn.Module):
 
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(logits.reshape(-1, self.config.vocab_size), targets.reshape(-1))
+            loss = F.cross_entropy(logits.reshape(-1, self.config.vocab_size).float(), targets.reshape(-1))
         return logits, loss

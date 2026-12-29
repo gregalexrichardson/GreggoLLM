@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+export CUDA_HOME="${CUDA_HOME:-/opt/cuda}"
+export PYO3_PYTHON="${PYO3_PYTHON:-$root/.venv/bin/python}"
+export PYTHONPATH="$root/Training/rust:$root/Training:$("$PYO3_PYTHON" -c 'import site;print(site.getsitepackages()[0])')${PYTHONPATH:+:$PYTHONPATH}"
+export LD_LIBRARY_PATH="$("$PYO3_PYTHON" -c 'import sysconfig;print(sysconfig.get_config_var("LIBDIR"))'):$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cargo build -q --release --locked --manifest-path "$root/Training/rust/Cargo.toml"
+lib=$CUDA_HOME/lib64
+export LD_PRELOAD="$lib/libcudart.so.12:$lib/libcublasLt.so.12:$lib/libcublas.so.12${LD_PRELOAD:+:$LD_PRELOAD}"
+exec "$root/Training/rust/target/release/greggo-train" "$@"
